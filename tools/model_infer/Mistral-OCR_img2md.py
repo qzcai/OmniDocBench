@@ -1,4 +1,7 @@
-from mistralai import Mistral, DocumentURLChunk, OCRResponse
+from mistralai.client import Mistral
+from mistralai.client.models import OCRResponse
+import base64
+import os
 from pathlib import Path
 import time
 from tqdm import tqdm
@@ -13,13 +16,33 @@ logging.basicConfig(
     ]
 )
 
-api_key = "YOUR API KEY"
-client = Mistral(api_key=api_key)
+api_key = os.environ.get("MISTRAL_API_KEY", "YOUR API KEY")
+provider = os.environ.get("MISTRAL_OCR_PROVIDER", "mistral")
+if provider == "azure":
+    from mistralai.azure.client import MistralAzure
 
-pdf_folder = Path(r"YOUR PDF Folder")
-output_folder = Path(r"YOUR PDF Folder")
+    endpoint = os.environ.get("MISTRAL_API_ENDPOINT")
+    if not endpoint:
+        raise RuntimeError("MISTRAL_API_ENDPOINT is required for the Azure provider.")
+    client = MistralAzure(server_url=endpoint.rstrip("/"), api_key=api_key)
+    model = os.environ.get("MISTRAL_OCR_MODEL", "mistral-ocr-4-0")
+elif provider == "mistral":
+    client = Mistral(api_key=api_key)
+    model = os.environ.get("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
+else:
+    raise ValueError(f"Unsupported Mistral OCR provider: {provider}")
+
+document_folder = Path(r"YOUR DOCUMENT Folder")
+output_folder = Path(r"YOUR OUTPUT Folder")
 
 output_folder.mkdir(parents=True, exist_ok=True)
+
+SUPPORTED_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+}
+
 
 def get_combined_markdown(ocr_response: OCRResponse) -> str:
     markdowns = []
@@ -28,23 +51,27 @@ def get_combined_markdown(ocr_response: OCRResponse) -> str:
     
     return "\n\n".join(markdowns)
 
-def process_pdf(pdf_path, output_path):
+
+def process_document(document_path, output_path):
     try:
-        logging.info(f"Process file: {pdf_path.name}")
-        
-        uploaded_file = client.files.upload(
-            file={
-                "file_name": pdf_path.stem,
-                "content": pdf_path.read_bytes(),
-            },
-            purpose="ocr",
-        )
-        
-        signed_url = client.files.get_signed_url(file_id=uploaded_file.id, expiry=1)
-        
+        logging.info(f"Process file: {document_path.name}")
+        encoded = base64.b64encode(document_path.read_bytes()).decode("ascii")
+        suffix = document_path.suffix.lower()
+        media_type = SUPPORTED_MEDIA_TYPES[suffix]
+        if media_type == "application/pdf":
+            document = {
+                "type": "document_url",
+                "document_url": f"data:{media_type};base64,{encoded}",
+            }
+        else:
+            document = {
+                "type": "image_url",
+                "image_url": f"data:{media_type};base64,{encoded}",
+            }
+
         pdf_response = client.ocr.process(
-            document=DocumentURLChunk(document_url=signed_url.url), 
-            model="mistral-ocr-latest", 
+            document=document,
+            model=model,
             include_image_base64=False
         )
         
@@ -53,30 +80,35 @@ def process_pdf(pdf_path, output_path):
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(combined_markdown)
             
-        logging.info(f"Sucessfully : {pdf_path.name} -> {output_path.name}")
+        logging.info(f"Sucessfully : {document_path.name} -> {output_path.name}")
         return True
         
     except Exception as e:
-        logging.error(f"Process {pdf_path.name} wrong: {str(e)}")
+        logging.error(f"Process {document_path.name} wrong: {str(e)}")
         return False
 
+
 def main():
-    pdf_files = list(pdf_folder.glob("*.pdf"))
-    total_files = len(pdf_files)
-    logging.info(f"Finf {total_files}  PDF files")
+    documents = [
+        path
+        for path in document_folder.iterdir()
+        if path.is_file() and path.suffix.lower() in SUPPORTED_MEDIA_TYPES
+    ]
+    total_files = len(documents)
+    logging.info(f"Find {total_files} document files")
     
     successful = 0
     failed = 0
     
-    for pdf_file in tqdm(pdf_files, desc="Process PDF file"):
-        output_file = output_folder / f"{pdf_file.stem}.md"
+    for document_file in tqdm(documents, desc="Process document file"):
+        output_file = output_folder / f"{document_file.stem}.md"
         
         if output_file.exists():
-            logging.info(f"Skip finished file: {pdf_file.name}")
+            logging.info(f"Skip finished file: {document_file.name}")
             successful += 1
             continue
             
-        if process_pdf(pdf_file, output_file):
+        if process_document(document_file, output_file):
             successful += 1
         else:
             failed += 1
@@ -84,6 +116,7 @@ def main():
         time.sleep(1)
     
     logging.info(f"Process done! Sucess: {successful}, failure: {failed}, total: {total_files}")
+
 
 if __name__ == "__main__":
     main()
