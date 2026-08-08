@@ -17,8 +17,8 @@ logging.basicConfig(
     ],
 )
 
-document_folder = Path(r"YOUR DOCUMENT Folder")
-output_folder = Path(r"YOUR OUTPUT Folder")
+document_folder = Path(os.environ.get("OMNIDOC_INPUT_DIR", r"YOUR DOCUMENT Folder"))
+output_folder = Path(os.environ.get("OMNIDOC_OUTPUT_DIR", r"YOUR OUTPUT Folder"))
 
 
 def process_document(client, analyzer_id, document_path, output_path):

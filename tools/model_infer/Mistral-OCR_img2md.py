@@ -32,8 +32,8 @@ elif provider == "mistral":
 else:
     raise ValueError(f"Unsupported Mistral OCR provider: {provider}")
 
-document_folder = Path(r"YOUR DOCUMENT Folder")
-output_folder = Path(r"YOUR OUTPUT Folder")
+document_folder = Path(os.environ.get("OMNIDOC_INPUT_DIR", r"YOUR DOCUMENT Folder"))
+output_folder = Path(os.environ.get("OMNIDOC_OUTPUT_DIR", r"YOUR OUTPUT Folder"))
 
 output_folder.mkdir(parents=True, exist_ok=True)
 
