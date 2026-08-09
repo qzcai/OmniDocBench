@@ -1,11 +1,13 @@
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 import logging
 import os
 import time
 
 from azure.ai.contentunderstanding import ContentUnderstandingClient
 from azure.core.credentials import AzureKeyCredential
+from PIL import Image
 from tqdm import tqdm
 
 
@@ -20,6 +22,37 @@ logging.basicConfig(
 
 document_folder = Path(os.environ.get("OMNIDOC_INPUT_DIR", r"YOUR DOCUMENT Folder"))
 output_folder = Path(os.environ.get("OMNIDOC_OUTPUT_DIR", r"YOUR OUTPUT Folder"))
+MAX_IMAGE_DIMENSION = 10000
+
+
+def read_document(document_path):
+    if document_path.suffix.lower() not in {".jpg", ".png"}:
+        return document_path.read_bytes()
+
+    with Image.open(document_path) as image:
+        max_dimension = max(image.size)
+        if max_dimension <= MAX_IMAGE_DIMENSION:
+            return document_path.read_bytes()
+
+        scale = MAX_IMAGE_DIMENSION / max_dimension
+        resized = image.convert("RGB").resize(
+            (
+                max(1, round(image.width * scale)),
+                max(1, round(image.height * scale)),
+            ),
+            Image.Resampling.LANCZOS,
+        )
+        output = BytesIO()
+        resized.save(output, format="JPEG", quality=95)
+        logging.info(
+            "Resized %s from %sx%s to %sx%s",
+            document_path.name,
+            image.width,
+            image.height,
+            resized.width,
+            resized.height,
+        )
+        return output.getvalue()
 
 
 def process_document(client, analyzer_id, document_path, output_path):
@@ -27,7 +60,7 @@ def process_document(client, analyzer_id, document_path, output_path):
         logging.info(f"Process file: {document_path.name}")
         poller = client.begin_analyze_binary(
             analyzer_id,
-            document_path.read_bytes(),
+            read_document(document_path),
             content_type="application/octet-stream",
         )
         result = poller.result()
