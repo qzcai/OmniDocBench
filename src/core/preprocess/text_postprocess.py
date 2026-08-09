@@ -355,8 +355,10 @@ def _latex_to_text_with_timeout(latex, timeout=None):
     result_queue.cancel_join_thread()
     process = multiprocessing.Process(target=_latex_to_text_worker, args=(latex, result_queue))
     process.daemon = True
+    process_started = False
     try:
         process.start()
+        process_started = True
         status, result = result_queue.get(timeout=timeout)
         if status == 'success':
             return result
@@ -376,13 +378,14 @@ def _latex_to_text_with_timeout(latex, timeout=None):
         logging.warning(f"ERROR: latex_to_text failed{context_suffix}: {exc}, >>>{str(latex)[:100]}...<<<")
         _log_latex_timeout_input('failed', latex, timeout=timeout, error=str(exc))
     finally:
-        process.join(timeout=1)
-        if process.is_alive():
-            process.terminate()
+        if process_started:
             process.join(timeout=1)
             if process.is_alive():
-                process.kill()
+                process.terminate()
                 process.join(timeout=1)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1)
         try:
             result_queue.close()
         except Exception:
