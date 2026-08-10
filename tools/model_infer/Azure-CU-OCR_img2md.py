@@ -11,14 +11,13 @@ from PIL import Image
 from tqdm import tqdm
 
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.FileHandler("ocr_conversion.log"),
-        logging.StreamHandler(),
-    ],
-)
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+for handler in (logging.FileHandler("ocr_conversion.log"), logging.StreamHandler()):
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
 
 document_folder = Path(os.environ.get("OMNIDOC_INPUT_DIR", r"YOUR DOCUMENT Folder"))
 output_folder = Path(os.environ.get("OMNIDOC_OUTPUT_DIR", r"YOUR OUTPUT Folder"))
@@ -44,7 +43,7 @@ def read_document(document_path):
         )
         output = BytesIO()
         resized.save(output, format="JPEG", quality=95)
-        logging.info(
+        logger.info(
             "Resized %s from %sx%s to %sx%s",
             document_path.name,
             image.width,
@@ -57,7 +56,7 @@ def read_document(document_path):
 
 def process_document(client, analyzer_id, document_path, output_path):
     try:
-        logging.info(f"Process file: {document_path.name}")
+        logger.info(f"Process file: {document_path.name}")
         poller = client.begin_analyze_binary(
             analyzer_id,
             read_document(document_path),
@@ -70,10 +69,10 @@ def process_document(client, analyzer_id, document_path, output_path):
             if content.markdown and content.markdown.strip()
         )
         output_path.write_text(markdown, encoding="utf-8")
-        logging.info(f"Sucessfully : {document_path.name} -> {output_path.name}")
+        logger.info(f"Sucessfully : {document_path.name} -> {output_path.name}")
         return True
     except Exception as error:
-        logging.error(f"Process {document_path.name} wrong: {error}")
+        logger.error(f"Process {document_path.name} wrong: {error}")
         return False
 
 
@@ -102,7 +101,7 @@ def process_documents(client, analyzer_id, documents, output_folder):
             )
         )
     successful = sum(results)
-    logging.info(
+    logger.info(
         f"Process done! Success: {successful}, "
         f"failure: {len(documents) - successful}, total: {len(documents)}"
     )
