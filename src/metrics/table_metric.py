@@ -18,6 +18,17 @@ from collections import deque
 # from parallel import parallel_process
 from tqdm import tqdm
 
+
+def _parse_span(value):
+    value = str(value).strip()
+    for quote in ('"', "'"):
+        escaped_quote = f'\\{quote}'
+        if value.startswith(escaped_quote) and value.endswith(escaped_quote):
+            value = value[len(escaped_quote):-len(escaped_quote)]
+            break
+    return int(value)
+
+
 class TableTree(Tree):
     def __init__(self, tag, colspan=None, rowspan=None, content=None, *children):
         self.tag = tag
@@ -95,8 +106,8 @@ class TEDS(object):
                 self.tokenize(node)
                 cell = self.__tokens__[1:-1].copy()
             new_node = TableTree(node.tag,
-                                 int(node.attrib.get('colspan', '1')),
-                                 int(node.attrib.get('rowspan', '1')),
+                                 _parse_span(node.attrib.get('colspan', '1')),
+                                 _parse_span(node.attrib.get('rowspan', '1')),
                                  cell, *deque())
         else:
             new_node = TableTree(node.tag, None, None, None, *deque())
