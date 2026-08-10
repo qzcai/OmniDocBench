@@ -1,11 +1,13 @@
 from mistralai.client import Mistral
 from mistralai.client.models import OCRResponse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import time
-from tqdm import tqdm
 import logging
+
+from tqdm import tqdm
 
 logging.basicConfig(
     level=logging.INFO,
@@ -88,34 +90,39 @@ def process_document(document_path, output_path):
         return False
 
 
+def process_documents(documents, output_folder):
+    max_workers = int(os.environ.get("OMNIDOC_INFERENCE_MAX_CONCURRENCY", "1"))
+
+    def run_document(document):
+        output = output_folder / f"{document.stem}.md"
+        if output.exists():
+            return True
+        successful = process_document(document, output)
+        time.sleep(1)
+        return successful
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        results = list(
+            tqdm(
+                executor.map(run_document, documents),
+                total=len(documents),
+                desc="Process document file",
+            )
+        )
+    successful = sum(results)
+    logging.info(
+        f"Process done! Success: {successful}, "
+        f"failure: {len(documents) - successful}, total: {len(documents)}"
+    )
+
+
 def main():
-    documents = [
+    documents = sorted(
         path
         for path in document_folder.iterdir()
         if path.is_file() and path.suffix.lower() in SUPPORTED_MEDIA_TYPES
-    ]
-    total_files = len(documents)
-    logging.info(f"Find {total_files} document files")
-    
-    successful = 0
-    failed = 0
-    
-    for document_file in tqdm(documents, desc="Process document file"):
-        output_file = output_folder / f"{document_file.stem}.md"
-        
-        if output_file.exists():
-            logging.info(f"Skip finished file: {document_file.name}")
-            successful += 1
-            continue
-            
-        if process_document(document_file, output_file):
-            successful += 1
-        else:
-            failed += 1
-            
-        time.sleep(1)
-    
-    logging.info(f"Process done! Sucess: {successful}, failure: {failed}, total: {total_files}")
+    )
+    process_documents(documents, output_folder)
 
 
 if __name__ == "__main__":

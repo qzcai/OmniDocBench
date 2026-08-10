@@ -1,4 +1,5 @@
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import time
@@ -43,6 +44,37 @@ def process_document(client, analyzer_id, document_path, output_path):
         return False
 
 
+def process_documents(client, analyzer_id, documents, output_folder):
+    max_workers = int(os.environ.get("OMNIDOC_INFERENCE_MAX_CONCURRENCY", "1"))
+
+    def run_document(document):
+        output = output_folder / f"{document.stem}.md"
+        if output.exists():
+            return True
+        successful = process_document(
+            client,
+            analyzer_id,
+            document,
+            output,
+        )
+        time.sleep(1)
+        return successful
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        results = list(
+            tqdm(
+                executor.map(run_document, documents),
+                total=len(documents),
+                desc="Process document",
+            )
+        )
+    successful = sum(results)
+    logging.info(
+        f"Process done! Success: {successful}, "
+        f"failure: {len(documents) - successful}, total: {len(documents)}"
+    )
+
+
 def main():
     endpoint = os.environ.get("AZURE_CONTENT_UNDERSTANDING_ENDPOINT")
     key = os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY")
@@ -56,31 +88,16 @@ def main():
             "and AZURE_CONTENT_UNDERSTANDING_KEY are required."
         )
 
-    documents = [
+    documents = sorted(
         path
         for path in document_folder.iterdir()
         if path.is_file()
         and path.suffix.lower()
         in {".jpg", ".pdf", ".png"}
-    ]
+    )
     output_folder.mkdir(parents=True, exist_ok=True)
     client = ContentUnderstandingClient(endpoint, AzureKeyCredential(key))
-    successful = 0
-    failed = 0
-    for document in tqdm(documents, desc="Process document"):
-        output = output_folder / f"{document.stem}.md"
-        if output.exists():
-            successful += 1
-            continue
-        if process_document(client, analyzer_id, document, output):
-            successful += 1
-        else:
-            failed += 1
-        time.sleep(1)
-
-    logging.info(
-        f"Process done! Sucess: {successful}, failure: {failed}, total: {len(documents)}"
-    )
+    process_documents(client, analyzer_id, documents, output_folder)
 
 
 if __name__ == "__main__":
