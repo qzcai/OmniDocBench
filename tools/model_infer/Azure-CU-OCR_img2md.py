@@ -128,7 +128,12 @@ def main():
         in {".jpg", ".pdf", ".png"}
     )
     output_folder.mkdir(parents=True, exist_ok=True)
-    client = ContentUnderstandingClient(endpoint, AzureKeyCredential(key))
+    api_version = os.environ.get("AZURE_CONTENT_UNDERSTANDING_API_VERSION")
+    client = ContentUnderstandingClient(
+        endpoint,
+        AzureKeyCredential(key),
+        **({"api_version": api_version} if api_version else {}),
+    )
     process_documents(client, analyzer_id, documents, output_folder)
 
 
