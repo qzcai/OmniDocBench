@@ -3,9 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import logging
 import os
+import re
 import time
 
 from azure.ai.contentunderstanding import ContentUnderstandingClient
+from azure.ai.contentunderstanding.models import DocumentContent
 from azure.core.credentials import AzureKeyCredential
 from PIL import Image
 from tqdm import tqdm
@@ -22,6 +24,115 @@ for handler in (logging.FileHandler("ocr_conversion.log"), logging.StreamHandler
 document_folder = Path(os.environ.get("OMNIDOC_INPUT_DIR", r"YOUR DOCUMENT Folder"))
 output_folder = Path(os.environ.get("OMNIDOC_OUTPUT_DIR", r"YOUR OUTPUT Folder"))
 MAX_IMAGE_DIMENSION = 10000
+
+_PAGE_ROLES = {"pageHeader", "pageFooter", "pageNumber"}
+_PAGE_COMMENT = re.compile(r"<!-- (PageHeader|PageFooter|PageNumber): (.*?) -->")
+_FIGURE_LINK = re.compile(r"!\[(.*?)\]\(figures/[^)]+\)", re.DOTALL)
+_FIGURE_CAPTION = re.compile(
+    r"^\s*(?:图|Figure|Fig\.?|Diagram|Chart|Scheme)\s*[\da-z一二三四五六七八九十]", re.I
+)
+_MATH = re.compile(r"(?<![\\$])(\${1,2})(?!\$)([^$]+?)(?<!\\)\1(?!\$)")
+_OPERATOR = re.compile(
+    r"[=<>+]|\\(?:leq|geq|approx|times|div|frac|sum|int|sqrt|begin|angle|rightarrow|longrightarrow)\b"
+)
+_NUMBERED_ANSWER = re.compile(r"^(?:<strong>)?\d+(?:</strong>)?\.(?!\d)")
+_TABLE_MARKUP = re.compile(r"</?(?:table|tr|td|br)\b[^>]*>")
+
+
+def _exercise_grid(table, parts):
+    # Formula density alone would also flatten matrices and scientific data.
+    math = [part for part in parts if _MATH.search(part)]
+    if len(parts) < 4 or len(math) < 0.6 * len(parts):
+        return False
+    exercises = sum(
+        bool(_NUMBERED_ANSWER.match(part)) or part.rstrip("$ ").endswith("=")
+        for part in math
+    )
+    # Multi-line exercises can span rows. Require stronger evidence for merged cells.
+    merged = any(
+        (cell.row_span or 1) > 1 or (cell.column_span or 1) > 1 for cell in table.cells
+    )
+    return exercises >= (0.8 if merged else 0.6) * len(math)
+
+
+def render_content_markdown(content: DocumentContent) -> str:
+    """Expose page text and exercise paragraphs without rewriting recognized math."""
+    md = content.markdown or ""
+    paragraphs = []
+    furniture = []
+    figures = []
+    for items, dest in ((content.paragraphs, paragraphs), (content.figures, figures)):
+        for item in items or []:
+            span = item.span
+            if not span or not span.length:
+                continue
+            start, end = span.offset, span.offset + span.length
+            if item.role in _PAGE_ROLES:
+                furniture.append((start, end, item.role.lower()))
+            else:
+                dest.append((start, end, item))
+    paragraphs.sort(key=lambda p: p[0])
+
+    def inner_parts(start, end, *, table=False):
+        # Never discard text when CU supplied only partial paragraph coverage.
+        parts = []
+        cursor = start
+        for a, b, _ in paragraphs:
+            if not (start <= a < b <= end):
+                continue
+            gap = md[cursor:a]
+            if table:
+                gap = _TABLE_MARKUP.sub("", gap)
+            if a < cursor or gap.strip():
+                return []
+            parts.append(md[a:b])
+            cursor = b
+        tail = md[cursor:end]
+        if (_TABLE_MARKUP.sub("", tail) if table else tail).strip():
+            return []
+        return parts
+
+    edits = []
+    for match in _PAGE_COMMENT.finditer(md):
+        if any(
+            match.start() <= a < b <= match.end() and role == match[1].lower()
+            for a, b, role in furniture
+        ):
+            edits.append((*match.span(), match[2]))
+
+    for start, end, figure in figures:
+        if figure.caption and _FIGURE_CAPTION.match(figure.caption.content or ""):
+            continue
+        for link in _FIGURE_LINK.finditer(md, start, end):
+            parts = inner_parts(*link.span(1))
+            if any(_OPERATOR.search(m[2]) for part in parts for m in _MATH.finditer(part)):
+                edits.append((*link.span(), "\n\n".join(parts)))
+
+    for table in content.tables or []:
+        if not table.span or (table.row_count or 0) < 3 or table.caption or not table.cells:
+            continue
+        if any(cell.kind not in (None, "content") for cell in table.cells):
+            continue
+        start = table.span.offset
+        end = start + table.span.length
+        parts = inner_parts(start, end, table=True)
+        if not _exercise_grid(table, parts):
+            continue
+        # A lone currency sign must not open a math span across subsequent paragraphs.
+        parts = [
+            re.sub(r"(?<!\\)\$(?=\d)", "&#36;", p) if p.count("$") == 1 else p
+            for p in parts
+        ]
+        if all(p.count("$") % 2 == 0 for p in parts):
+            edits.append((start, end, "\n\n".join(parts)))
+
+    # All spans refer to the original Markdown. Prefer the outer edit on overlap.
+    limit = len(md)
+    for start, end, replacement in sorted(edits, key=lambda e: (-e[1], e[0])):
+        if 0 <= start < end <= limit:
+            md = md[:start] + replacement + md[end:]
+            limit = start
+    return md
 
 
 def read_document(document_path):
@@ -64,9 +175,9 @@ def process_document(client, analyzer_id, document_path, output_path):
         )
         result = poller.result()
         markdown = "\n\n".join(
-            content.markdown.strip()
+            rendered
             for content in result.contents or []
-            if content.markdown and content.markdown.strip()
+            if content.markdown and (rendered := render_content_markdown(content).strip())
         )
         output_path.write_text(markdown, encoding="utf-8")
         logger.info(f"Sucessfully : {document_path.name} -> {output_path.name}")
